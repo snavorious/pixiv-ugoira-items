@@ -8,31 +8,23 @@ project.
 Discovery vector: pixiv illustration ids are a flat, global, sequential
 integer space (confirmed live: `/ajax/illust/<id>` answers real content
 for ids immediately below the current frontier and empty-message errors
-immediately above it -- see `detect_frontier`). Ugoira are not a separate
-id space -- they're regular illustrations with `illustType == 2`, mixed
-in among every other illustration id -- so there is no way to seed only
-the ugoira ones without checking each id; this seeder deliberately does
-NOT do that per-id check (an ajax call per id here would double the real
-work `pixiv-ugoira-grab` already has to do per id), it just emits every
-id in range and lets the grab pipeline record the (very common, entirely
+immediately above it). Ugoira are not a separate id space -- they're
+regular illustrations with `illustType == 2`, mixed in among every other
+illustration id -- so there is no way to seed only the ugoira ones
+without checking each id; this seeder deliberately does NOT do that
+per-id check (an ajax call per id here would double the real work
+`pixiv-ugoira-grab` already has to do per id), it just emits every id in
+range and lets the grab pipeline record the (very common, entirely
 expected, non-failure) `not_ugoira` outcome for the ones that aren't.
 
-Frontier detection: a coarse-step scan followed by a run-confirmed binary
-search against `/ajax/illust/<id>`, using pixiv's own "not yet issued"
-signature (`error: true` with an EMPTY message -- confirmed live, distinct
-from a deleted work's non-empty Japanese message). A plain single-probe
-binary search (this script's first version) is NOT reliable here: id
-existence has real, scattered gaps (deleted/cancelled works) wide enough
-to fool it into stopping at a gap instead of the true frontier -- the
-exact bug found live in this project's pixiv-novel-items sibling (a gap
-at id 230 and another spanning 1,000,000-1,000,005, while surrounding ids
-existed fine) and fixed the same way here before it could cause the same
-wrong answer for illustration ids: `_exists_confirmed` only treats a
-position as "past the frontier" once an entire RUN of consecutive ids
-(default 30) all come back not-yet-issued. A coarse step scan first
-narrows to the 5-million-wide window containing the true transition, then
-the run-confirmed binary search narrows further, before the usual safety
-margin is added on top.
+The id-existence/frontier-detection logic itself lives in the sibling
+[`pixiv-discovery`](https://github.com/kanuvutiq/pixiv-discovery) package
+(shared with `pixiv-novel-items`, which sweeps pixiv's separate, disjoint
+novel id space the exact same way) -- see that module's own docstring for
+why a naive single-probe binary search is NOT reliable for a pixiv id
+space, and the real bug that finding caused before the fix was factored
+out into shared code instead of being duplicated, and once already having
+silently diverged, between this project and its sibling.
 
 Examples:
   python3 pixiv_ugoira_items.py --survey
@@ -46,91 +38,32 @@ import os
 import random
 import sys
 import time
-import urllib.error
-import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DISCOVERY_DIR = os.path.join(HERE, os.pardir, "pixiv-discovery")
+if os.path.isdir(DISCOVERY_DIR):
+    sys.path.insert(0, DISCOVERY_DIR)
+try:
+    import pixivdiscovery
+except ImportError:
+    pixivdiscovery = None
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36 pixiv-ugoira-items/0.1")
 ILLUST_URL_FMT = "https://www.pixiv.net/ajax/illust/%d"
 
 
-def fetch(url, retries=4, log=print):
-    last_exc = None
-    for attempt in range(retries):
-        try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": UA, "Referer": "https://www.pixiv.net/"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                return resp.status, resp.read()
-        except urllib.error.HTTPError as exc:
-            return exc.code, exc.read()
-        except Exception as exc:
-            last_exc = exc
-            log("retrying %s after %s" % (url, exc))
-            time.sleep(2.0 * (attempt + 1))
-    raise last_exc
-
-
 def illust_exists(illust_id, log=print):
-    """True if pixiv currently has SOME response for this id (exists or was
-    deleted -- either way the id has been issued), False only for the
-    "never issued yet" signature (`error: true`, empty `message`)."""
-    status, body = fetch(ILLUST_URL_FMT % illust_id, log=log)
-    if status != 200:
-        return False
-    try:
-        data = json.loads(body.decode("utf-8", "replace"))
-    except ValueError:
-        return False
-    if not data.get("error"):
-        return True
-    return bool(data.get("message"))   # non-empty message -> deleted, still issued
-
-
-def _exists_confirmed(exists_fn, start_id, run, log=print):
-    """True if ANY id in [start_id, start_id+run) exists -- the id space
-    around here is still "issued", a local gap notwithstanding. False only
-    if the ENTIRE run comes back not-yet-issued, treated as genuinely past
-    the frontier. See module docstring for why a single-probe check isn't
-    reliable here."""
-    return any(exists_fn(start_id + i, log=log) for i in range(run))
+    return pixivdiscovery.id_exists(ILLUST_URL_FMT, illust_id, UA, log=log)
 
 
 def detect_frontier(log=print, margin=2_000_000, seed=1,
                     coarse_step=5_000_000, max_coarse_steps=200,
                     confirm_run=30):
-    """Coarse step scan, then a run-confirmed binary search within the
-    5-million-wide window that scan finds, for the current illustration id
-    ceiling (see module docstring)."""
-    if not illust_exists(seed, log=log):
-        # Even the seed doesn't exist -- pixiv is unreachable or ids start
-        # higher than expected; report honestly rather than guessing.
-        raise RuntimeError("seed id %d does not exist; cannot detect frontier" % seed)
-    lo = seed
-    hi = None
-    pos = seed
-    for _ in range(max_coarse_steps):
-        pos += coarse_step
-        if _exists_confirmed(illust_exists, pos, confirm_run, log=log):
-            lo = pos
-        else:
-            hi = pos
-            break
-    else:
-        raise RuntimeError("frontier not found after %d coarse steps of %d "
-                           "from seed %d" % (max_coarse_steps, coarse_step, seed))
-
-    while hi - lo > confirm_run:
-        mid = (lo + hi) // 2
-        if _exists_confirmed(illust_exists, mid, confirm_run, log=log):
-            lo = mid
-        else:
-            hi = mid
-
-    frontier = lo + margin
-    log("detected illustration id frontier: last-confirmed-active-window %d "
-       "(+%d margin) = %d" % (lo, margin, frontier))
-    return frontier
+    return pixivdiscovery.detect_frontier(
+        ILLUST_URL_FMT, UA, log=log, margin=margin, seed=seed,
+        coarse_step=coarse_step, max_coarse_steps=max_coarse_steps,
+        confirm_run=confirm_run)
 
 
 def load_state(path):
@@ -173,6 +106,11 @@ def main(argv=None):
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
+    if pixivdiscovery is None:
+        print("error: could not import pixivdiscovery -- run from beside a "
+              "checked-out pixiv-discovery, or set PYTHONPATH", file=sys.stderr)
+        return 1
+
     log = (lambda *a: None) if args.quiet else (lambda m: print(m, file=sys.stderr))
 
     state = load_state(args.state)
@@ -185,7 +123,7 @@ def main(argv=None):
         ugoira = 0
         existing = 0
         for iid in sample:
-            status, body = fetch(ILLUST_URL_FMT % iid, log=log)
+            status, body = pixivdiscovery.fetch(ILLUST_URL_FMT % iid, UA, log=log)
             try:
                 data = json.loads(body.decode("utf-8", "replace"))
             except ValueError:

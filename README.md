@@ -21,17 +21,16 @@ doubling the real request cost for every id); it just emits every id in
 range and lets `pixiv-ugoira-grab` record the common, entirely expected,
 non-failure `not_ugoira` outcome for the ones that aren't.
 
-Frontier detection is a coarse step scan (5-million-wide steps) followed
-by a run-confirmed binary search against `/ajax/illust/<id>`, plus a
-safety margin. A naive single-probe binary search was tried first and
-found to converge on the WRONG answer (orders of magnitude too low) --
-illustration id existence has real, scattered gaps (deleted/cancelled
-works) wide enough to fool it into stopping at a gap instead of the true
-frontier; `_exists_confirmed` requires an entire run of consecutive ids
-(default 30) to all come back not-yet-issued before accepting that as the
-edge. Confirmed live after the fix: detected `152785337` as the current
-ceiling on 2026-12-03, consistent with manual spot-checks done during
-development.
+Frontier detection (the coarse-step-scan-then-run-confirmed-binary-search
+algorithm, and the retry-aware `fetch`/`id_exists` it's built on) lives in
+the shared [`pixiv-discovery`](https://github.com/kanuvutiq/pixiv-discovery)
+package, not duplicated here -- see that project's own README/docstrings
+for why a naive single-probe binary search is NOT reliable against a
+pixiv id space (real, scattered existence gaps fool it into stopping well
+short of the true frontier) and the real bug that caused before this
+logic was factored out into one shared place. Confirmed live through this
+project's own thin wrapper: detected `152785337` as the current
+illustration id ceiling on 2026-12-03.
 
 ```
 python3 pixiv_ugoira_items.py --survey

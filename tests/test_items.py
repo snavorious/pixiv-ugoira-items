@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 
@@ -8,76 +7,35 @@ sys.path.insert(0, ROOT)
 
 import pixiv_ugoira_items as I                              # noqa: E402
 
-
-def _resp(exists, deleted=False):
-    if exists:
-        return json.dumps({"error": False, "body": {"illustType": 0}}).encode()
-    if deleted:
-        return json.dumps({"error": True, "message": "deleted"}).encode()
-    return json.dumps({"error": True, "message": ""}).encode()
+# The id-existence/frontier-detection ALGORITHM itself (including its own
+# regression test for the real gap-near-the-frontier bug) is tested once,
+# in pixiv-discovery's own test suite -- not duplicated here. These tests
+# only cover that this project's thin wrappers delegate to it correctly
+# with the right URL template, plus this project's own CLI/state logic.
 
 
-def test_illust_exists_true_for_ok_response(monkeypatch):
-    monkeypatch.setattr(I, "fetch", lambda url, log=print: (200, _resp(True)))
+def test_illust_exists_delegates_to_pixivdiscovery_with_illust_url(monkeypatch):
+    calls = []
+    monkeypatch.setattr(I.pixivdiscovery, "id_exists",
+                        lambda url_fmt, iid, ua, log=print: calls.append((url_fmt, iid)) or True)
     assert I.illust_exists(100) is True
+    assert calls == [(I.ILLUST_URL_FMT, 100)]
 
 
-def test_illust_exists_true_for_deleted_response(monkeypatch):
-    monkeypatch.setattr(I, "fetch", lambda url, log=print: (200, _resp(False, deleted=True)))
-    assert I.illust_exists(100) is True
-
-
-def test_illust_exists_false_for_never_issued(monkeypatch):
-    monkeypatch.setattr(I, "fetch", lambda url, log=print: (200, _resp(False)))
-    assert I.illust_exists(999999999) is False
-
-
-def test_detect_frontier_coarse_then_fine_search(monkeypatch):
-    REAL_FRONTIER = 12_000_000
+def test_detect_frontier_delegates_to_pixivdiscovery_with_illust_url(monkeypatch):
     calls = []
 
-    def fake_exists(iid, log=print):
-        calls.append(iid)
-        return iid <= REAL_FRONTIER
+    def fake_detect_frontier(url_fmt, ua, **kw):
+        calls.append((url_fmt, kw))
+        return 12345
 
-    monkeypatch.setattr(I, "illust_exists", fake_exists)
+    monkeypatch.setattr(I.pixivdiscovery, "detect_frontier", fake_detect_frontier)
     frontier = I.detect_frontier(seed=1, margin=0, coarse_step=5_000_000,
                                  confirm_run=5)
-    assert abs(frontier - REAL_FRONTIER) <= 5
-    assert len(calls) < 500
-
-
-def test_detect_frontier_survives_a_local_gap_near_the_true_frontier(monkeypatch):
-    """A scattered, narrower-than-confirm_run gap must not be mistaken for
-    the real frontier (the bug this design fixes -- see module docstring)."""
-    REAL_FRONTIER = 12_000_000
-    GAP_START, GAP_WIDTH = 8_000_000, 3
-
-    def fake_exists(iid, log=print):
-        if GAP_START <= iid < GAP_START + GAP_WIDTH:
-            return False
-        return iid <= REAL_FRONTIER
-
-    monkeypatch.setattr(I, "illust_exists", fake_exists)
-    frontier = I.detect_frontier(seed=1, margin=0, coarse_step=5_000_000,
-                                 confirm_run=10)
-    assert abs(frontier - REAL_FRONTIER) <= 10
-
-
-def test_detect_frontier_applies_margin(monkeypatch):
-    monkeypatch.setattr(I, "illust_exists", lambda iid, log=print: iid <= 500)
-    frontier = I.detect_frontier(seed=1, margin=100, coarse_step=200,
-                                 confirm_run=5)
-    assert abs(frontier - 600) <= 5
-
-
-def test_detect_frontier_raises_if_seed_itself_missing(monkeypatch):
-    monkeypatch.setattr(I, "illust_exists", lambda iid, log=print: False)
-    try:
-        I.detect_frontier(seed=1)
-        raise AssertionError("expected RuntimeError")
-    except RuntimeError as exc:
-        assert "does not exist" in str(exc)
+    assert frontier == 12345
+    assert calls[0][0] == I.ILLUST_URL_FMT
+    assert calls[0][1]["seed"] == 1
+    assert calls[0][1]["confirm_run"] == 5
 
 
 def test_main_writes_sequential_items_and_updates_state(monkeypatch, tmp_path):
@@ -122,3 +80,13 @@ def test_main_limit_truncates(tmp_path):
     assert rc == 0
     with open(out_path) as fh:
         assert fh.read().splitlines() == ["illust:1", "illust:2", "illust:3"]
+
+
+def test_main_uses_detect_frontier_as_default_end(monkeypatch, tmp_path):
+    monkeypatch.setattr(I, "detect_frontier", lambda log=print: 5)
+    out_path = str(tmp_path / "out.txt")
+    rc = I.main(["--start", "1", "--limit", "100", "--out", out_path, "--quiet"])
+    assert rc == 0
+    with open(out_path) as fh:
+        assert fh.read().splitlines() == ["illust:1", "illust:2", "illust:3",
+                                          "illust:4", "illust:5"]
