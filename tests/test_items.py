@@ -32,9 +32,8 @@ def test_illust_exists_false_for_never_issued(monkeypatch):
     assert I.illust_exists(999999999) is False
 
 
-def test_detect_frontier_doubling_then_binary_search(monkeypatch):
-    # Real frontier is 1000: every id <= 1000 exists, every id > 1000 doesn't.
-    REAL_FRONTIER = 1000
+def test_detect_frontier_coarse_then_fine_search(monkeypatch):
+    REAL_FRONTIER = 12_000_000
     calls = []
 
     def fake_exists(iid, log=print):
@@ -42,17 +41,34 @@ def test_detect_frontier_doubling_then_binary_search(monkeypatch):
         return iid <= REAL_FRONTIER
 
     monkeypatch.setattr(I, "illust_exists", fake_exists)
-    frontier = I.detect_frontier(seed=1, margin=0)
-    assert frontier == REAL_FRONTIER
-    # Doubling search should overshoot past 1000 then binary-search back down,
-    # not linearly scan a million ids.
-    assert len(calls) < 40
+    frontier = I.detect_frontier(seed=1, margin=0, coarse_step=5_000_000,
+                                 confirm_run=5)
+    assert abs(frontier - REAL_FRONTIER) <= 5
+    assert len(calls) < 500
+
+
+def test_detect_frontier_survives_a_local_gap_near_the_true_frontier(monkeypatch):
+    """A scattered, narrower-than-confirm_run gap must not be mistaken for
+    the real frontier (the bug this design fixes -- see module docstring)."""
+    REAL_FRONTIER = 12_000_000
+    GAP_START, GAP_WIDTH = 8_000_000, 3
+
+    def fake_exists(iid, log=print):
+        if GAP_START <= iid < GAP_START + GAP_WIDTH:
+            return False
+        return iid <= REAL_FRONTIER
+
+    monkeypatch.setattr(I, "illust_exists", fake_exists)
+    frontier = I.detect_frontier(seed=1, margin=0, coarse_step=5_000_000,
+                                 confirm_run=10)
+    assert abs(frontier - REAL_FRONTIER) <= 10
 
 
 def test_detect_frontier_applies_margin(monkeypatch):
     monkeypatch.setattr(I, "illust_exists", lambda iid, log=print: iid <= 500)
-    frontier = I.detect_frontier(seed=1, margin=100)
-    assert frontier == 600
+    frontier = I.detect_frontier(seed=1, margin=100, coarse_step=200,
+                                 confirm_run=5)
+    assert abs(frontier - 600) <= 5
 
 
 def test_detect_frontier_raises_if_seed_itself_missing(monkeypatch):

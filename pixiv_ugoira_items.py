@@ -17,17 +17,22 @@ work `pixiv-ugoira-grab` already has to do per id), it just emits every
 id in range and lets the grab pipeline record the (very common, entirely
 expected, non-failure) `not_ugoira` outcome for the ones that aren't.
 
-Frontier detection: doubling search (1, 2, 4, 8, ...) against
-`/ajax/illust/<id>` until a probe returns pixiv's own "not yet issued"
+Frontier detection: a coarse-step scan followed by a run-confirmed binary
+search against `/ajax/illust/<id>`, using pixiv's own "not yet issued"
 signature (`error: true` with an EMPTY message -- confirmed live, distinct
-from a deleted work's non-empty Japanese message), then a binary search
-between the last-good and first-not-yet-issued probe for a tighter bound,
-plus a safety margin for activity between detection and a real run -- the
-same "recent-activity feed as a frontier proxy" shape this warrior's
-tieba-items/bowlroll-items siblings use, just implemented as direct
-doubling-search probes here since pixiv's own "new illustrations" feed
-endpoints kept returning "invalid request" during development (undocumented
-required parameters) and a plain existence probe needed no guessing.
+from a deleted work's non-empty Japanese message). A plain single-probe
+binary search (this script's first version) is NOT reliable here: id
+existence has real, scattered gaps (deleted/cancelled works) wide enough
+to fool it into stopping at a gap instead of the true frontier -- the
+exact bug found live in this project's pixiv-novel-items sibling (a gap
+at id 230 and another spanning 1,000,000-1,000,005, while surrounding ids
+existed fine) and fixed the same way here before it could cause the same
+wrong answer for illustration ids: `_exists_confirmed` only treats a
+position as "past the frontier" once an entire RUN of consecutive ids
+(default 30) all come back not-yet-issued. A coarse step scan first
+narrows to the 5-million-wide window containing the true transition, then
+the run-confirmed binary search narrows further, before the usual safety
+margin is added on top.
 
 Examples:
   python3 pixiv_ugoira_items.py --survey
@@ -82,33 +87,49 @@ def illust_exists(illust_id, log=print):
     return bool(data.get("message"))   # non-empty message -> deleted, still issued
 
 
-def detect_frontier(log=print, margin=2_000_000, seed=1, max_doublings=40):
-    """Doubling search then binary search for the current illustration id
+def _exists_confirmed(exists_fn, start_id, run, log=print):
+    """True if ANY id in [start_id, start_id+run) exists -- the id space
+    around here is still "issued", a local gap notwithstanding. False only
+    if the ENTIRE run comes back not-yet-issued, treated as genuinely past
+    the frontier. See module docstring for why a single-probe check isn't
+    reliable here."""
+    return any(exists_fn(start_id + i, log=log) for i in range(run))
+
+
+def detect_frontier(log=print, margin=2_000_000, seed=1,
+                    coarse_step=5_000_000, max_coarse_steps=200,
+                    confirm_run=30):
+    """Coarse step scan, then a run-confirmed binary search within the
+    5-million-wide window that scan finds, for the current illustration id
     ceiling (see module docstring)."""
-    lo = seed
-    if not illust_exists(lo, log=log):
+    if not illust_exists(seed, log=log):
         # Even the seed doesn't exist -- pixiv is unreachable or ids start
         # higher than expected; report honestly rather than guessing.
-        raise RuntimeError("seed id %d does not exist; cannot detect frontier" % lo)
-    hi = lo
-    for _ in range(max_doublings):
-        hi *= 2
-        if not illust_exists(hi, log=log):
+        raise RuntimeError("seed id %d does not exist; cannot detect frontier" % seed)
+    lo = seed
+    hi = None
+    pos = seed
+    for _ in range(max_coarse_steps):
+        pos += coarse_step
+        if _exists_confirmed(illust_exists, pos, confirm_run, log=log):
+            lo = pos
+        else:
+            hi = pos
             break
     else:
-        raise RuntimeError("frontier not found after %d doublings from seed %d"
-                           % (max_doublings, seed))
+        raise RuntimeError("frontier not found after %d coarse steps of %d "
+                           "from seed %d" % (max_coarse_steps, coarse_step, seed))
 
-    while hi - lo > 1:
+    while hi - lo > confirm_run:
         mid = (lo + hi) // 2
-        if illust_exists(mid, log=log):
+        if _exists_confirmed(illust_exists, mid, confirm_run, log=log):
             lo = mid
         else:
             hi = mid
 
     frontier = lo + margin
-    log("detected illustration id frontier: last-confirmed %d (+%d margin) = %d"
-       % (lo, margin, frontier))
+    log("detected illustration id frontier: last-confirmed-active-window %d "
+       "(+%d margin) = %d" % (lo, margin, frontier))
     return frontier
 
 

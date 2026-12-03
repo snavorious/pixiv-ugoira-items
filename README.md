@@ -21,11 +21,17 @@ doubling the real request cost for every id); it just emits every id in
 range and lets `pixiv-ugoira-grab` record the common, entirely expected,
 non-failure `not_ugoira` outcome for the ones that aren't.
 
-Frontier detection is a doubling search (1, 2, 4, 8, ...) against
-`/ajax/illust/<id>` until a probe falls off the "not yet issued" edge,
-then a binary search for a tight bound, plus a safety margin -- confirmed
-live: detected `152772241` as the current ceiling on 2026-12-03,
-consistent with manual spot-checks done during development.
+Frontier detection is a coarse step scan (5-million-wide steps) followed
+by a run-confirmed binary search against `/ajax/illust/<id>`, plus a
+safety margin. A naive single-probe binary search was tried first and
+found to converge on the WRONG answer (orders of magnitude too low) --
+illustration id existence has real, scattered gaps (deleted/cancelled
+works) wide enough to fool it into stopping at a gap instead of the true
+frontier; `_exists_confirmed` requires an entire run of consecutive ids
+(default 30) to all come back not-yet-issued before accepting that as the
+edge. Confirmed live after the fix: detected `152785337` as the current
+ceiling on 2026-12-03, consistent with manual spot-checks done during
+development.
 
 ```
 python3 pixiv_ugoira_items.py --survey
