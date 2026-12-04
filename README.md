@@ -1,7 +1,7 @@
 # pixiv-ugoira-items
 
 The seeder half of a two-stage ArchiveTeam-style project for pixiv
-ugoira. [`pixiv-ugoira-grab`](https://github.com/kanuvutiq/pixiv-ugoira-grab)'s
+ugoira. [`pixiv-ugoira-grab`](https://github.com/snavorious/pixiv-ugoira-grab)'s
 `pipeline.py` is stage two: it consumes `illust:<id>` items a tracker
 hands it. This is stage one.
 
@@ -23,7 +23,7 @@ non-failure `not_ugoira` outcome for the ones that aren't.
 
 Frontier detection (the coarse-step-scan-then-run-confirmed-binary-search
 algorithm, and the retry-aware `fetch`/`id_exists` it's built on) lives in
-the shared [`pixiv-discovery`](https://github.com/kanuvutiq/pixiv-discovery)
+the shared [`pixiv-discovery`](https://github.com/snavorious/pixiv-discovery)
 package, not duplicated here -- see that project's own README/docstrings
 for why a naive single-probe binary search is NOT reliable against a
 pixiv id space (real, scattered existence gaps fool it into stopping well

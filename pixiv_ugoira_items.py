@@ -18,7 +18,7 @@ range and lets the grab pipeline record the (very common, entirely
 expected, non-failure) `not_ugoira` outcome for the ones that aren't.
 
 The id-existence/frontier-detection logic itself lives in the sibling
-[`pixiv-discovery`](https://github.com/kanuvutiq/pixiv-discovery) package
+[`pixiv-discovery`](https://github.com/snavorious/pixiv-discovery) package
 (shared with `pixiv-novel-items`, which sweeps pixiv's separate, disjoint
 novel id space the exact same way) -- see that module's own docstring for
 why a naive single-probe binary search is NOT reliable for a pixiv id

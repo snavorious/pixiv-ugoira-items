@@ -1,0 +1,1 @@
+pixiv-discovery @ git+https://github.com/snavorious/pixiv-discovery.git
